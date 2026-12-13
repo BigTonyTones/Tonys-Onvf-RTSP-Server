@@ -65,12 +65,47 @@ def main():
     # import cv2/ultralytics simultaneously, causing transient ImportErrors
     # for all threads except the first one that grabs the import lock.
     # See: https://github.com/BigTonyTones/Tonys-Onvf-RTSP-Server/issues/38
+    #
+    # Also auto-heal broken OpenCV installs (e.g. GUI opencv-python overwriting
+    # opencv-python-headless or uninstall deleting site-packages/cv2/) when
+    # ultralytics is already installed in this environment.
+    # See: https://github.com/BigTonyTones/Tonys-Onvf-RTSP-Server/issues/77
     try:
         import cv2
         from ultralytics import YOLO
         print("AI dependencies loaded successfully.")
-    except ImportError:
-        pass  # AI not installed — individual camera threads will handle gracefully
+    except (ImportError, OSError) as _ai_err:
+        try:
+            import importlib
+            import importlib.metadata
+            import subprocess
+            importlib.metadata.distribution("ultralytics")
+            # ultralytics IS installed, so cv2/ultralytics should be importable.
+            # Attempt a one-time headless OpenCV repair before starting cameras.
+            print(f"AI dependency import failed ({_ai_err}) while ultralytics is installed.")
+            print("Auto-repairing OpenCV (removing GUI opencv-python and reinstalling opencv-python-headless)...")
+            subprocess.run(
+                [sys.executable, "-m", "pip", "uninstall", "-y", "opencv-python"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False
+            )
+            rc = subprocess.run(
+                [sys.executable, "-m", "pip", "install", "--no-cache-dir",
+                 "--force-reinstall", "--no-deps", "opencv-python-headless"],
+                check=False
+            ).returncode
+            if rc == 0:
+                for _mod in [m for m in list(sys.modules) if m == 'cv2' or m.startswith('cv2.')]:
+                    sys.modules.pop(_mod, None)
+                importlib.invalidate_caches()
+                import cv2
+                from ultralytics import YOLO
+                print("AI dependencies auto-repaired and loaded successfully.")
+            else:
+                print(f"Warning: OpenCV auto-repair exited with code {rc}.")
+        except importlib.metadata.PackageNotFoundError:
+            pass  # AI not installed — individual camera threads will handle gracefully
+        except Exception as _repair_err:
+            print(f"Warning: AI dependency auto-repair failed: {_repair_err}")
 
     # Load settings to get RTSP port and Web UI port
     settings = manager.load_settings()

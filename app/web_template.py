@@ -3824,6 +3824,7 @@ body.theme-dark, body.theme-nord, body.theme-dracula, body.theme-midnight, body.
                         <div style="background: var(--alert-warning-bg, rgba(246, 173, 85, 0.1)); padding: 12px; border-radius: 8px; border: 1px solid var(--alert-warning-border, rgba(246, 173, 85, 0.3)); margin-bottom: 12px;">
                             <div style="font-weight: bold; color: var(--alert-warning-text, #f6ad55); font-size: 13.5px; margin-bottom: 5px;"><i class="fas fa-exclamation-triangle"></i> Local AI Dependencies Missing</div>
                             <div style="color: var(--text-body); font-size: 12px; line-height: 1.4;">The required AI libraries (<code>ultralytics</code> and <code>opencv-python-headless</code>) are not installed on this server. This is required for local object detection.</div>
+                            <div id="aiMissingErrorDetail" style="display: none; margin-top: 8px; padding: 6px 8px; background: rgba(0, 0, 0, 0.25); border-radius: 4px; font-family: monospace; font-size: 11px; color: #fc8181; word-break: break-word;"></div>
                         </div>
                         <div style="margin-top: 10px;">
                             <div style="font-size: 11px; font-weight: 600; color: var(--text-muted); margin-bottom: 6px;">PyTorch Backend:</div>
@@ -6315,6 +6316,33 @@ body.theme-dark, body.theme-nord, body.theme-dracula, body.theme-midnight, body.
         }}
         
         
+        // Extract the explicit port from an RTSP URL without going through
+        // `new URL(url.replace('rtsp://', 'http://'))`, which strips port 80
+        // because 80 is the default HTTP port (issue #80).
+        function extractRtspPort(urlStr) {{
+            if (!urlStr) return '554';
+            const schemeEnd = urlStr.indexOf('://');
+            const rest = schemeEnd !== -1 ? urlStr.slice(schemeEnd + 3) : urlStr;
+            const slash = rest.indexOf('/');
+            let hostport = slash !== -1 ? rest.slice(0, slash) : rest;
+            const at = hostport.lastIndexOf('@');
+            if (at !== -1) hostport = hostport.slice(at + 1);
+            if (hostport.startsWith('[')) {{
+                const closeBracket = hostport.indexOf(']');
+                if (closeBracket !== -1 && hostport[closeBracket + 1] === ':') {{
+                    const p = hostport.slice(closeBracket + 2);
+                    return /^[0-9]+$/.test(p) ? p : '554';
+                }}
+                return '554';
+            }}
+            const colon = hostport.lastIndexOf(':');
+            if (colon !== -1) {{
+                const p = hostport.slice(colon + 1);
+                if (/^[0-9]+$/.test(p)) return p;
+            }}
+            return '554';
+        }}
+
         function copyCameraSettings(id) {{
             if (!id) return;
             
@@ -6330,7 +6358,7 @@ body.theme-dark, body.theme-nord, body.theme-dracula, body.theme-midnight, body.
                 // document.getElementById('name').value = camera.name + ' (Copy)';
                 
                 document.getElementById('host').value = mainUrl.hostname;
-                document.getElementById('rtspPort').value = mainUrl.port || '554';
+                document.getElementById('rtspPort').value = extractRtspPort(camera.mainStreamUrl);
                 document.getElementById('username').value = decodeURIComponent(mainUrl.username || '');
                 document.getElementById('password').value = decodeURIComponent(mainUrl.password || '');
                 document.getElementById('mainPath').value = mainUrl.pathname + mainUrl.search;
@@ -6617,7 +6645,7 @@ body.theme-dark, body.theme-nord, body.theme-dracula, body.theme-midnight, body.
             
             document.getElementById('name').value = camera.name;
             document.getElementById('host').value = mainUrl.hostname;
-            document.getElementById('rtspPort').value = mainUrl.port || '554';
+            document.getElementById('rtspPort').value = extractRtspPort(camera.mainStreamUrl);
             document.getElementById('username').value = decodeURIComponent(mainUrl.username || '');
             document.getElementById('password').value = decodeURIComponent(mainUrl.password || '');
             document.getElementById('mainPath').value = mainUrl.pathname + mainUrl.search;
@@ -6765,7 +6793,17 @@ body.theme-dark, body.theme-nord, body.theme-dracula, body.theme-midnight, body.
             try {{
                 const response = await fetch('/api/ai/status');
                 const data = await response.json();
-                isAiInstalled = data.installed;
+                isAiInstalled = !!data.installed;
+                const errDetail = document.getElementById('aiMissingErrorDetail');
+                if (errDetail) {{
+                    if (!isAiInstalled && data.error) {{
+                        errDetail.textContent = 'Import error: ' + data.error;
+                        errDetail.style.display = 'block';
+                    }} else {{
+                        errDetail.textContent = '';
+                        errDetail.style.display = 'none';
+                    }}
+                }}
                 updateAiUiState();
             }} catch (err) {{
                 console.error("Failed to check AI status:", err);
@@ -7063,16 +7101,15 @@ body.theme-dark, body.theme-nord, body.theme-dracula, body.theme-midnight, body.
                     statusText.textContent = "Installation Completed Successfully!";
                     statusText.style.color = "#48bb78";
                     if (spinner) spinner.innerHTML = '<i class="fas fa-check-circle" style="color: #48bb78;"></i>';
-                    isAiInstalled = true;
                     setTimeout(() => {{
-                        updateAiUiState();
-                    }}, 2000);
+                        checkAiStatus();
+                    }}, 1500);
                 }} else if (data.status === 'update_success') {{
                     clearInterval(aiInstallInterval);
                     statusText.textContent = "AI Update Completed Successfully!";
                     statusText.style.color = "#48bb78";
                     if (spinner) spinner.innerHTML = '<i class="fas fa-check-circle" style="color: #48bb78;"></i>';
-                    isAiInstalled = true;
+                    checkAiStatus();
                     if (updateBtn) {{
                         updateBtn.disabled = false;
                         updateBtn.innerHTML = updateCfg.label;

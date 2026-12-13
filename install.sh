@@ -162,9 +162,9 @@ install_dependencies() {
             print_info "Using apt package manager..."
             print_info "Running apt-get update..."
             apt-get update -qq
-            print_info "Installing: git, python3, python3-venv, python3-pip, python-is-python3, curl, wget"
-            apt-get install -y -qq git python3-full python3-venv python3-pip python-is-python3 curl wget > /dev/null 2>&1 || \
-            apt-get install -y -qq git python3 python3-venv python3-pip curl wget > /dev/null 2>&1
+            print_info "Installing: git, python3, python3-venv, python3-pip, python-is-python3, curl, wget, libgomp1"
+            apt-get install -y -qq git python3-full python3-venv python3-pip python-is-python3 curl wget libgomp1 > /dev/null 2>&1 || \
+            apt-get install -y -qq git python3 python3-venv python3-pip curl wget libgomp1 > /dev/null 2>&1
             ;;
         fedora)
             print_info "Using dnf package manager..."
@@ -381,14 +381,21 @@ setup_ai_engine() {
         print_info "Installing 'ultralytics' (YOLO framework)..."
         pip install --no-cache-dir ultralytics
         
+        print_info "Installing 'easyocr' (License Plate character recognition)..."
+        pip install --no-cache-dir easyocr
+        
         print_info "Uninstalling standard opencv-python if present to prevent GL conflicts..."
         pip uninstall -y opencv-python 2>/dev/null || true
         
-        print_info "Installing 'opencv-python-headless'..."
-        pip install --no-cache-dir opencv-python-headless
+        print_info "Installing 'opencv-python-headless' (force-reinstall to keep cv2 intact)..."
+        pip install --no-cache-dir --force-reinstall --no-deps opencv-python-headless
         
-        print_info "Installing 'easyocr' (License Plate character recognition)..."
-        pip install --no-cache-dir easyocr
+        print_info "Verifying AI imports (cv2, ultralytics)..."
+        if python -c "import cv2, ultralytics; print(f'Verified: OpenCV {cv2.__version__}, Ultralytics {ultralytics.__version__}')"; then
+            print_success "AI imports verified"
+        else
+            print_warning "AI import verification failed — check errors above"
+        fi
         
         # Clean up local tmp directory
         rm -rf "$local_tmp"

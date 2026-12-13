@@ -2879,12 +2879,28 @@ def create_web_app(manager):
                         self.log.append(f"Failed to install ultralytics (exit code {rc})")
                     return
 
-                # Step 3: Uninstall opencv-python (GUI version) to prevent libGL conflict
+                # Step 3: Install easyocr
+                with self.lock:
+                    self.log.append("Installing easyocr (License Plate character recognition)...")
+                cmd_ocr = [sys.executable, "-m", "pip", "install", "--no-cache-dir", "easyocr"]
+                rc = self._run_cmd(cmd_ocr, custom_env)
+                if rc != 0:
+                    with self.lock:
+                        self.status = "failed"
+                        self.log.append(f"Failed to install easyocr (exit code {rc})")
+                    return
+
+                # Step 4: Replace GUI opencv-python (pulled in by ultralytics) with
+                # opencv-python-headless. Both packages share site-packages/cv2/, so
+                # uninstalling opencv-python deletes cv2/ and requires --force-reinstall
+                # --no-deps to restore opencv-python-headless when its dist-info already exists.
+                with self.lock:
+                    self.log.append("Ensuring headless OpenCV (removing GUI opencv-python to prevent libGL conflicts)...")
                 cmd_un = [sys.executable, "-m", "pip", "uninstall", "-y", "opencv-python"]
                 self._run_cmd(cmd_un, custom_env)
 
-                # Step 4: Install opencv-python-headless
-                cmd_head = [sys.executable, "-m", "pip", "install", "--no-cache-dir", "opencv-python-headless"]
+                cmd_head = [sys.executable, "-m", "pip", "install", "--no-cache-dir",
+                            "--force-reinstall", "--no-deps", "opencv-python-headless"]
                 rc = self._run_cmd(cmd_head, custom_env)
                 if rc != 0:
                     with self.lock:
@@ -2892,19 +2908,28 @@ def create_web_app(manager):
                         self.log.append(f"Failed to install opencv-python-headless (exit code {rc})")
                     return
 
-                # Step 5: Install easyocr
+                # Step 5: Verify that cv2 and ultralytics actually import cleanly
                 with self.lock:
-                    self.log.append("Installing easyocr (License Plate character recognition)...")
-                cmd_ocr = [sys.executable, "-m", "pip", "install", "--no-cache-dir", "easyocr"]
-                rc = self._run_cmd(cmd_ocr, custom_env)
-                
+                    self.log.append("Verifying AI imports (cv2, ultralytics)...")
+                cmd_verify = [
+                    sys.executable, "-c",
+                    "import cv2, ultralytics; "
+                    "print(f'Verified: OpenCV {cv2.__version__}, Ultralytics {ultralytics.__version__}')"
+                ]
+                rc = self._run_cmd(cmd_verify, custom_env)
+
                 with self.lock:
+                    try:
+                        import importlib
+                        importlib.invalidate_caches()
+                    except Exception:
+                        pass
                     if rc == 0:
                         self.status = "success"
                         self.log.append("Installation finished successfully!")
                     else:
                         self.status = "failed"
-                        self.log.append(f"Failed to install easyocr (exit code {rc})")
+                        self.log.append(f"AI verification failed (exit code {rc}). Check the error above.")
             except Exception as e:
                 with self.lock:
                     self.status = "failed"
@@ -2924,7 +2949,7 @@ def create_web_app(manager):
                 with self.lock:
                     self.log.append("Uninstalling AI dependencies...")
                 
-                cmd = [sys.executable, "-m", "pip", "uninstall", "-y", "ultralytics", "torch", "torchvision", "torchaudio", "opencv-python-headless", "easyocr"]
+                cmd = [sys.executable, "-m", "pip", "uninstall", "-y", "ultralytics", "torch", "torchvision", "torchaudio", "opencv-python", "opencv-python-headless", "easyocr"]
                 rc = self._run_cmd(cmd, os.environ.copy())
                 
                 with self.lock:
@@ -2975,11 +3000,15 @@ def create_web_app(manager):
 
                 # Detect the currently-installed PyTorch backend so the upgrade
                 # preserves it (upgrading off the default index could swap a CUDA
-                # build for a CPU build).
+                # build for a CPU build). Only treat as CUDA if NVIDIA hardware/tools
+                # are actually present so CPU-only hosts that accidentally got a default
+                # PyPI CUDA wheel don't stay stuck pulling CUDA packages.
                 mode = "cpu"
                 try:
                     import torch
-                    if getattr(torch.version, "cuda", None):
+                    if getattr(torch.version, "cuda", None) and (
+                        torch.cuda.is_available() or shutil.which("nvidia-smi")
+                    ):
                         mode = "cuda"
                     elif sys.platform == "darwin":
                         try:
@@ -3036,6 +3065,38 @@ def create_web_app(manager):
                     with self.lock:
                         self.status = "failed"
                         self.log.append(f"Failed to update AI packages (exit code {rc})")
+                    return
+
+                # Step 2b: ultralytics pulls in GUI opencv-python on top of opencv-python-headless,
+                # breaking import cv2 on headless Linux servers (missing libGL.so.1).
+                # Remove opencv-python and force-reinstall opencv-python-headless to keep cv2 intact.
+                with self.lock:
+                    self.log.append("Ensuring headless OpenCV (removing GUI opencv-python)...")
+                cmd_un = [sys.executable, "-m", "pip", "uninstall", "-y", "opencv-python"]
+                self._run_cmd(cmd_un, custom_env)
+
+                cmd_head = [sys.executable, "-m", "pip", "install", "--no-cache-dir",
+                            "--force-reinstall", "--no-deps", "opencv-python-headless"]
+                rc = self._run_cmd(cmd_head, custom_env)
+                if rc != 0:
+                    with self.lock:
+                        self.status = "failed"
+                        self.log.append(f"Failed to restore opencv-python-headless (exit code {rc})")
+                    return
+
+                # Step 2c: Verify cv2 and ultralytics import cleanly after update
+                with self.lock:
+                    self.log.append("Verifying AI imports (cv2, ultralytics)...")
+                cmd_verify = [
+                    sys.executable, "-c",
+                    "import cv2, ultralytics; "
+                    "print(f'Verified: OpenCV {cv2.__version__}, Ultralytics {ultralytics.__version__}')"
+                ]
+                rc = self._run_cmd(cmd_verify, custom_env)
+                if rc != 0:
+                    with self.lock:
+                        self.status = "failed"
+                        self.log.append(f"AI verification failed after update (exit code {rc}). Check the error above.")
                     return
 
                 # Step 3: Refresh YOLO model weight files if newer assets exist.
@@ -3146,8 +3207,8 @@ def create_web_app(manager):
                 'opencv_version': getattr(cv2, '__version__', 'unknown'),
                 'ultralytics_version': getattr(ultralytics, '__version__', 'unknown')
             })
-        except ImportError:
-            return jsonify({'installed': False})
+        except (ImportError, OSError) as e:
+            return jsonify({'installed': False, 'error': str(e)})
 
     @app.route('/api/ai/install', methods=['POST'])
     @login_required
