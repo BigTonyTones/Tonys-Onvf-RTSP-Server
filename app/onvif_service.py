@@ -392,6 +392,10 @@ class ONVIFService:
                         return self._handle_get_audio_source_configs()
                     return self._handle_empty_media_response('GetAudioSourceConfigurations')
 
+                # SetVideoEncoderConfiguration: accept as a no-op (the stream is a fixed relay of the source camera)
+                elif 'SetVideoEncoderConfiguration' in soap_body:
+                    return self._handle_set_video_encoder_config_noop()
+
                 # GetVideoEncoderConfigurationOptions
                 elif 'GetVideoEncoderConfigurationOptions' in soap_body:
                     return self._handle_get_video_encoder_config_options()
@@ -1480,13 +1484,30 @@ class ONVIFService:
 </SOAP-ENV:Envelope>"""
         return Response(soap_response, mimetype='application/soap+xml')
 
+    def _handle_set_video_encoder_config_noop(self):
+        """Accept SetVideoEncoderConfiguration without changing anything.
+
+        The relayed stream cannot be re-encoded, so NVRs that try to apply
+        their own settings (e.g. UniFi Protect) get a success response
+        instead of a SOAP fault."""
+        soap_response = """<?xml version="1.0" encoding="UTF-8"?>
+<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope"
+                   xmlns:trt="http://www.onvif.org/ver10/media/wsdl">
+    <SOAP-ENV:Body>
+        <trt:SetVideoEncoderConfigurationResponse/>
+    </SOAP-ENV:Body>
+</SOAP-ENV:Envelope>"""
+        return Response(soap_response, mimetype='application/soap+xml')
+
     def _handle_get_video_encoder_config_options(self):
         """Handle GetVideoEncoderConfigurationOptions request"""
         soap_body = request.data.decode('utf-8')
         cam_id = self.camera.id
+        stream = 'main'  # advertise fixed values, like real cameras with non-editable encoders
         if self._requested_sub_profile(soap_body):
             resolutions = [(self.camera.sub_width, self.camera.sub_height)]
             max_fps = self.camera.sub_framerate
+            stream = 'sub'
         elif f'VideoEncoderMain_{cam_id}' in soap_body or f'mainStream_{cam_id}' in soap_body:
             resolutions = [(self.camera.main_width, self.camera.main_height)]
             max_fps = self.camera.main_framerate
@@ -1519,21 +1540,18 @@ class ONVIFService:
                 </tt:QualityRange>
                 <tt:H264>{res_xml}
                     <tt:GovLengthRange>
-                        <tt:Min>1</tt:Min>
-                        <tt:Max>{max_fps * 4}</tt:Max>
+                        <tt:Min>{max_fps}</tt:Min>
+                        <tt:Max>{max_fps}</tt:Max>
                     </tt:GovLengthRange>
                     <tt:FrameRateRange>
-                        <tt:Min>1</tt:Min>
+                        <tt:Min>{max_fps}</tt:Min>
                         <tt:Max>{max_fps}</tt:Max>
                     </tt:FrameRateRange>
                     <tt:EncodingIntervalRange>
                         <tt:Min>1</tt:Min>
                         <tt:Max>1</tt:Max>
                     </tt:EncodingIntervalRange>
-                    <tt:H264ProfilesSupported>Baseline</tt:H264ProfilesSupported>
-                    <tt:H264ProfilesSupported>Main</tt:H264ProfilesSupported>
-                    <tt:H264ProfilesSupported>Extended</tt:H264ProfilesSupported>
-                    <tt:H264ProfilesSupported>High</tt:H264ProfilesSupported>
+                    <tt:H264ProfilesSupported>{self._video_advert(stream)[1]}</tt:H264ProfilesSupported>
                 </tt:H264>
             </trt:Options>
         </trt:GetVideoEncoderConfigurationOptionsResponse>
