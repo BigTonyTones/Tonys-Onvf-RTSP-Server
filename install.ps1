@@ -430,7 +430,7 @@ function Install-MediaMTX {
     }
     
     $arch = Get-Architecture
-    $version = "1.21.3"
+    $version = "1.23.0"
     $url = "https://github.com/bluenviron/mediamtx/releases/download/v$version/mediamtx_v${version}_windows_$arch.zip"
     
     Write-Info "Downloading MediaMTX v$version..."

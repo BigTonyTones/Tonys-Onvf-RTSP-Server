@@ -28,7 +28,7 @@ RUN sed -i 's/Components: main/Components: main contrib non-free non-free-firmwa
 
 WORKDIR /app
 
-# Detect host architecture at build time and download the correct MediaMTX v1.21.3.
+# Detect host architecture at build time and download the correct MediaMTX v1.23.0.
 # This places it directly in the working directory so MediaMTXManager skips downloading it at runtime.
 RUN ARCH=$(dpkg --print-architecture) && \
     if [ "$ARCH" = "amd64" ]; then \
@@ -40,7 +40,7 @@ RUN ARCH=$(dpkg --print-architecture) && \
     else \
         MEDIAMTX_ARCH="amd64"; \
     fi && \
-    curl -L -o mediamtx.tar.gz "https://github.com/bluenviron/mediamtx/releases/download/v1.21.3/mediamtx_v1.21.3_linux_${MEDIAMTX_ARCH}.tar.gz" && \
+    curl -L -o mediamtx.tar.gz "https://github.com/bluenviron/mediamtx/releases/download/v1.23.0/mediamtx_v1.23.0_linux_${MEDIAMTX_ARCH}.tar.gz" && \
     tar -xzf mediamtx.tar.gz mediamtx && \
     rm mediamtx.tar.gz && \
     chmod +x mediamtx

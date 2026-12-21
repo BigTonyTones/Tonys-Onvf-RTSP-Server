@@ -3,7 +3,7 @@ Version management for Tonys Onvif-RTSP-AI Server
 Single source of truth for version information
 """
 
-CURRENT_VERSION = "10.0.8"
+CURRENT_VERSION = "10.1.0"
 
 def parse_version(version_str):
     """

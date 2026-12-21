@@ -39,7 +39,7 @@ class MediaMTXManager:
     # On every boot the server makes sure EXACTLY this version is installed
     # (upgrading or downgrading as needed). To revert, change this value back
     # (e.g. "v1.18.2") and restart the server.
-    REQUIRED_VERSION = "v1.21.3"
+    REQUIRED_VERSION = "v1.23.0"
 
     def _get_latest_version(self):
         """Required (pinned) version of MediaMTX"""
@@ -67,7 +67,7 @@ class MediaMTXManager:
         return False
 
     def _get_installed_version(self, exe_path=None):
-        """Return the version reported by a MediaMTX executable (e.g. 'v1.21.3'), or None."""
+        """Return the version reported by a MediaMTX executable (e.g. 'v1.23.0'), or None."""
         import errno
         exe_path = os.path.abspath(exe_path or self.executable)
         if not Path(exe_path).exists():
@@ -395,6 +395,22 @@ class MediaMTXManager:
         sys_user = rtsp_username
         sys_pass = rtsp_password
 
+        # Pre-collect camera streams actively consumed by enabled GridFusion layouts
+        # (issue #81). For those proxy paths we disable sourceOnDemand so MediaMTX
+        # keeps auto-reconnecting to the upstream NVR instead of tearing down the
+        # path 10s after a transient reader hiccup.
+        gf_used_streams = set()
+        if grid_fusion:
+            _gf_layouts_scan = grid_fusion.get('layouts', []) if 'layouts' in grid_fusion else ([grid_fusion] if grid_fusion.get('enabled') else [])
+            for _lay in _gf_layouts_scan:
+                if not _lay.get('enabled'):
+                    continue
+                for _gc in (_lay.get('cameras') or []):
+                    _cid = _gc.get('id')
+                    _stype = 'main' if _gc.get('stream_type', 'sub') == 'main' else 'sub'
+                    if _cid is not None:
+                        gf_used_streams.add((_cid, _stype))
+
         # Only add paths for RUNNING cameras
         running_count = 0
         for camera in cameras:
@@ -494,15 +510,24 @@ class MediaMTXManager:
                         'overridePublisher': True,
                     }
                 else:
-                    main_path_cfg = {
-                        'source': main_source,
-                        'rtspTransport': 'tcp',
-                        'sourceOnDemand': True,
-                        'sourceOnDemandStartTimeout': '10s',
-                        'sourceOnDemandCloseAfter': '10s',
-                        'record': False,
-                        'overridePublisher': True,
-                    }
+                    if (camera.id, 'main') in gf_used_streams:
+                        main_path_cfg = {
+                            'source': main_source,
+                            'rtspTransport': 'tcp',
+                            'sourceOnDemand': False,
+                            'record': False,
+                            'overridePublisher': True,
+                        }
+                    else:
+                        main_path_cfg = {
+                            'source': main_source,
+                            'rtspTransport': 'tcp',
+                            'sourceOnDemand': True,
+                            'sourceOnDemandStartTimeout': '10s',
+                            'sourceOnDemandCloseAfter': '10s',
+                            'record': False,
+                            'overridePublisher': True,
+                        }
                 
 
                 
@@ -629,15 +654,24 @@ class MediaMTXManager:
                     }
                 else:
                     # Standard Proxy Mode
-                    sub_path_cfg = {
-                        'source': sub_source,
-                        'rtspTransport': 'tcp',
-                        'sourceOnDemand': True,
-                        'sourceOnDemandStartTimeout': '10s',
-                        'sourceOnDemandCloseAfter': '10s',
-                        'record': False,
-                        'disablePublisherOverride': False,
-                    }
+                    if (camera.id, 'sub') in gf_used_streams:
+                        sub_path_cfg = {
+                            'source': sub_source,
+                            'rtspTransport': 'tcp',
+                            'sourceOnDemand': False,
+                            'record': False,
+                            'disablePublisherOverride': False,
+                        }
+                    else:
+                        sub_path_cfg = {
+                            'source': sub_source,
+                            'rtspTransport': 'tcp',
+                            'sourceOnDemand': True,
+                            'sourceOnDemandStartTimeout': '10s',
+                            'sourceOnDemandCloseAfter': '10s',
+                            'record': False,
+                            'disablePublisherOverride': False,
+                        }
                 
                 config['paths'][f'{camera.path_name}_sub'] = sub_path_cfg
                 
@@ -700,17 +734,21 @@ class MediaMTXManager:
                     active_gf_cams_data.sort(key=lambda x: bool(x[0].get('always_on_top', False)))
 
                     active_gf_cams = []
+                    gf_watch_paths = []
                     input_idx = 0
                     for gf_cam, cam in active_gf_cams_data:
                         # Determine stream type (default to sub if not specified)
                         stream_type = gf_cam.get('stream_type', 'sub')
                         suffix = "_main" if stream_type == "main" else "_sub"
+                        upstream_path = f"{cam.path_name}{suffix}"
+                        if upstream_path not in gf_watch_paths:
+                            gf_watch_paths.append(upstream_path)
                         
                         # Source is the local MediaMTX stream
                         if enable_global_auth:
-                            src_url = f"rtsp://{sys_user}:{sys_pass}@127.0.0.1:{rtsp_port}/{cam.path_name}{suffix}"
+                            src_url = f"rtsp://{sys_user}:{sys_pass}@127.0.0.1:{rtsp_port}/{upstream_path}"
                         else:
-                            src_url = f"rtsp://127.0.0.1:{rtsp_port}/{cam.path_name}{suffix}"
+                            src_url = f"rtsp://127.0.0.1:{rtsp_port}/{upstream_path}"
                         
                         if system == "windows":
                             safe_src = f'"{src_url}"'
@@ -794,6 +832,14 @@ class MediaMTXManager:
                         chain_parts = [f'color=black:s={res_w}x{res_h}:r={fps}[base]']
                         last_label = '[base]'
 
+                        # Single-camera layouts (e.g. crop/zoom): exit immediately on
+                        # input EOF (eof_action=endall) so runOnInitRestart / guard
+                        # reconnects instead of encoding a frozen frame forever (issue #81).
+                        # Multi-camera layouts keep eof_action=pass:repeatlast=1 so one
+                        # rebooting tile doesn't drop the other tiles, while the upstream
+                        # watchdog in hw_decode_guard.py recycles FFmpeg if a tile stays dead.
+                        ov_eof = 'eof_action=endall' if len(active_gf_cams) == 1 else 'eof_action=pass:repeatlast=1'
+
                         if use_xstack:
                             xs_inputs = ''.join(f'[v{i}]' for i in base_idxs)
                             # Absolute pixel coordinates per tile; fill=black so any gaps
@@ -809,7 +855,7 @@ class MediaMTXManager:
                             # Overlay the composited grid onto the full-size canvas at origin.
                             grid_label = '[tmp_base]' if top_idxs else '[outv]'
                             chain_parts.append(
-                                f'[base][grid]overlay=0:0:eof_action=pass:repeatlast=1{grid_label}'
+                                f'[base][grid]overlay=0:0:{ov_eof}{grid_label}'
                             )
                             last_label = grid_label
                         else:
@@ -818,10 +864,8 @@ class MediaMTXManager:
                                 x, y, _, _ = _rect(active_gf_cams[i])
                                 is_last = (n == len(base_idxs) - 1) and not top_idxs
                                 nxt = '[outv]' if is_last else f'[b{n}]'
-                                # eof_action=pass + repeatlast=1: keep the matrix running
-                                # if an input dies/EOFs.
                                 chain_parts.append(
-                                    f'{last_label}[v{i}]overlay={x}:{y}:eof_action=pass:repeatlast=1{nxt}'
+                                    f'{last_label}[v{i}]overlay={x}:{y}:{ov_eof}{nxt}'
                                 )
                                 last_label = nxt
 
@@ -831,7 +875,7 @@ class MediaMTXManager:
                             is_last = (n == len(top_idxs) - 1)
                             nxt = '[outv]' if is_last else f'[t{n}]'
                             chain_parts.append(
-                                f'{last_label}[v{i}]overlay={x}:{y}:eof_action=pass:repeatlast=1{nxt}'
+                                f'{last_label}[v{i}]overlay={x}:{y}:{ov_eof}{nxt}'
                             )
                             last_label = nxt
 
@@ -872,9 +916,19 @@ class MediaMTXManager:
                             f'-r {fps} -vsync cfr -max_delay 500000 -f rtsp -rtsp_transport tcp {safe_dest}'
                         )
                         
-                        if gf_hw.get('hw_decode') and gf_hw.get('input_args'):
-                            # Fall back to CPU decoding if the GPU decoder fails (issue #73).
-                            gf_cmd = hw_encoders.guard_command(f'gf_{layout_id}', f'GridFusion {layout_name}', gf_cmd, gf_hw['input_args'], DATA_DIR)
+                        # Wrap GridFusion with hw_decode_guard.py for both:
+                        #   - GPU-decode fallback to CPU decode (issue #73)
+                        #   - Upstream MediaMTX path stall/EOF watchdog (issue #81)
+                        gf_hw_in = gf_hw['input_args'] if (gf_hw.get('hw_decode') and gf_hw.get('input_args')) else ''
+                        gf_cmd = hw_encoders.guard_command(
+                            f'gf_{layout_id}',
+                            f'GridFusion {layout_name}',
+                            gf_cmd,
+                            gf_hw_in,
+                            DATA_DIR,
+                            watch_paths=gf_watch_paths,
+                            api_url=f'http://127.0.0.1:{MEDIAMTX_API_PORT}',
+                        )
 
                         config['paths'][layout_id] = {
                             'source': 'publisher',

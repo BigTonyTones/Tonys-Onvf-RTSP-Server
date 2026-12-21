@@ -207,25 +207,38 @@ def guard_reset():
     _guard_entries.clear()
 
 
-def guard_command(key, name, primary_cmd, hw_input_args, data_dir):
+def guard_command(key, name, primary_cmd, hw_input_args, data_dir, watch_paths=None, api_url=None):
     """
-    Wrap a GPU-decoding FFmpeg command so it falls back to CPU decoding if the
-    GPU decoder fails. Returns the command MediaMTX should run. On Windows, or
-    if anything goes wrong, the original command is returned unchanged.
+    Wrap an FFmpeg command with hw_decode_guard.py so it:
+      1. Falls back from GPU decoding to CPU decoding if the GPU decoder fails (issue #73).
+      2. Watches upstream MediaMTX paths (when watch_paths + api_url are given) and
+         recycles FFmpeg if an upstream path stalls or loses its reader (issue #81).
+    Returns the command MediaMTX should run. On Windows, or if neither feature
+    applies, or if anything goes wrong, the original command is returned unchanged.
     """
     import json
     import shlex
     import sys
     hw_input_args = (hw_input_args or '').strip()
-    if platform.system().lower() == 'windows' or not hw_input_args or hw_input_args not in primary_cmd:
+    has_hw_fallback = bool(hw_input_args and hw_input_args in primary_cmd)
+    watch_paths = [p for p in (watch_paths or []) if p]
+    has_watchdog = bool(watch_paths and api_url)
+    if platform.system().lower() == 'windows' or (not has_hw_fallback and not has_watchdog):
         return primary_cmd
     try:
         guard = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'hw_decode_guard.py')
         if not os.path.exists(guard):
             return primary_cmd
         # CPU decoding: drop the -hwaccel options but keep the keyframe gate.
-        fallback = primary_cmd.replace(hw_input_args, KEYFRAME_GATE if KEYFRAME_GATE in hw_input_args else '')
-        _guard_entries[key] = {'name': name, 'primary': primary_cmd, 'fallback': fallback}
+        if has_hw_fallback:
+            fallback = primary_cmd.replace(hw_input_args, KEYFRAME_GATE if KEYFRAME_GATE in hw_input_args else '')
+        else:
+            fallback = primary_cmd
+        entry = {'name': name, 'primary': primary_cmd, 'fallback': fallback}
+        if has_watchdog:
+            entry['watch_paths'] = watch_paths
+            entry['api_url'] = api_url
+        _guard_entries[key] = entry
         path = os.path.join(data_dir, 'hw_decode_guard.json')
         tmp = path + '.tmp'
         with open(tmp, 'w', encoding='utf-8') as f:
@@ -237,7 +250,7 @@ def guard_command(key, name, primary_cmd, hw_input_args, data_dir):
         os.replace(tmp, path)
         return f'{shlex.quote(sys.executable)} {shlex.quote(guard)} {shlex.quote(path)} {shlex.quote(key)}'
     except Exception as e:
-        print(f"      GPU-decode safety net unavailable for {name}: {e}")
+        print(f"      FFmpeg guard unavailable for {name}: {e}")
         return primary_cmd
 
 
