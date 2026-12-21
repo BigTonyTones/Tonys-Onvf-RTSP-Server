@@ -660,7 +660,7 @@ class MediaMTXManager:
                             'rtspTransport': 'tcp',
                             'sourceOnDemand': False,
                             'record': False,
-                            'disablePublisherOverride': False,
+                            'overridePublisher': True,
                         }
                     else:
                         sub_path_cfg = {
@@ -670,7 +670,7 @@ class MediaMTXManager:
                             'sourceOnDemandStartTimeout': '10s',
                             'sourceOnDemandCloseAfter': '10s',
                             'record': False,
-                            'disablePublisherOverride': False,
+                            'overridePublisher': True,
                         }
                 
                 config['paths'][f'{camera.path_name}_sub'] = sub_path_cfg
