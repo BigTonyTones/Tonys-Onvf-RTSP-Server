@@ -391,9 +391,10 @@ class MediaMTXManager:
         cam_input_hw = f' {hw_cfg["input_args"]}' if hw_cfg.get('hw_decode') and hw_cfg.get('input_args') else ''
 
         # Auth handling is now external via the Python web app
+        from urllib.parse import quote as _url_quote
         enable_global_auth = bool(rtsp_username and rtsp_password)
-        sys_user = rtsp_username
-        sys_pass = rtsp_password
+        sys_user = _url_quote(str(rtsp_username), safe='') if enable_global_auth else ''
+        sys_pass = _url_quote(str(rtsp_password), safe='') if enable_global_auth else ''
 
         # Pre-collect camera streams actively consumed by enabled GridFusion layouts
         # (issue #81). For those proxy paths we disable sourceOnDemand so MediaMTX
@@ -401,6 +402,7 @@ class MediaMTXManager:
         # path 10s after a transient reader hiccup.
         gf_used_streams = set()
         if grid_fusion:
+            _cam_by_id = {c.id: c for c in cameras}
             _gf_layouts_scan = grid_fusion.get('layouts', []) if 'layouts' in grid_fusion else ([grid_fusion] if grid_fusion.get('enabled') else [])
             for _lay in _gf_layouts_scan:
                 if not _lay.get('enabled'):
@@ -408,6 +410,9 @@ class MediaMTXManager:
                 for _gc in (_lay.get('cameras') or []):
                     _cid = _gc.get('id')
                     _stype = 'main' if _gc.get('stream_type', 'sub') == 'main' else 'sub'
+                    _cam_obj = _cam_by_id.get(_cid)
+                    if _cam_obj and getattr(_cam_obj, 'disable_substream', False):
+                        _stype = 'main'
                     if _cid is not None:
                         gf_used_streams.add((_cid, _stype))
 
@@ -737,8 +742,11 @@ class MediaMTXManager:
                     gf_watch_paths = []
                     input_idx = 0
                     for gf_cam, cam in active_gf_cams_data:
-                        # Determine stream type (default to sub if not specified)
+                        # Determine stream type (default to sub if not specified; fall back
+                        # to main if this camera has its sub-stream disabled)
                         stream_type = gf_cam.get('stream_type', 'sub')
+                        if getattr(cam, 'disable_substream', False):
+                            stream_type = 'main'
                         suffix = "_main" if stream_type == "main" else "_sub"
                         upstream_path = f"{cam.path_name}{suffix}"
                         if upstream_path not in gf_watch_paths:
@@ -768,12 +776,11 @@ class MediaMTXManager:
                             probe_flags = "-analyzeduration 2000000 -probesize 5000000"
                         else:
                             probe_flags = "-flags low_delay -analyzeduration 0 -probesize 500k"
-                        inputs.append(f'-fflags nobuffer+genpts+discardcorrupt -rtsp_transport tcp -timeout 5000000 {probe_flags} -thread_queue_size 16 -use_wallclock_as_timestamps 1 {gf_hw["input_args"]} -i {safe_src}')
+                        inputs.append(f'-allowed_media_types video -fflags nobuffer+genpts+discardcorrupt -rtsp_transport tcp -timeout 5000000 {probe_flags} -thread_queue_size 16 -use_wallclock_as_timestamps 1 {gf_hw["input_args"]} -i {safe_src}')
                         
-                        # Scale and normalize timestamps only. 
-                        # Removing the per-input 'fps' filter as it adds unnecessary CPU overhead and latency.
-                        w = int(round(float(gf_cam.get('w', 640))))
-                        h = int(round(float(gf_cam.get('h', 480))))
+                        # Keep tile dimensions even (required by yuv420p / xstack)
+                        w = max(2, int(round(float(gf_cam.get('w', 640)))) & ~1)
+                        h = max(2, int(round(float(gf_cam.get('h', 480)))) & ~1)
                         # Optional per-tile crop / zoom: 'crop' holds fractions (0-1) of the
                         # source picture. Width/height are kept even for the encoder.
                         crop_vf = ''
@@ -789,7 +796,13 @@ class MediaMTXManager:
                                                f'trunc(iw*{cx:.5f}):trunc(ih*{cy:.5f}),')
                             except (TypeError, ValueError):
                                 crop_vf = ''
-                        filters.append(f'[{input_idx}:v]{crop_vf}scale={w}:{h},setpts=PTS-STARTPTS[v{input_idx}]')
+                        # Stamp each tile with live elapsed wallclock time and normalize
+                        # to the matrix output FPS *before* crop/scale so:
+                        #   1) High-FPS cameras (e.g. 30fps) aren't scaled 6x needlessly
+                        #   2) xstack stays locked to real time across mixed-FPS inputs
+                        #      instead of buffering a growing backlog of stale frames.
+                        #   3) format=yuv420p,setsar=1 prevents pixel-format/SAR mismatches in xstack.
+                        filters.append(f'[{input_idx}:v]setpts=(RTCTIME-RTCSTART)/(TB*1000000),fps={fps},{crop_vf}scale={w}:{h},format=yuv420p,setsar=1[v{input_idx}]')
                         active_gf_cams.append(gf_cam)
                         input_idx += 1
                     
@@ -826,8 +839,12 @@ class MediaMTXManager:
                             if base_overlap:
                                 break
 
-                        # xstack requires at least 2 inputs.
-                        use_xstack = len(base_idxs) >= 2 and not base_overlap
+                        # xstack requires at least 2 inputs and non-negative coordinates.
+                        has_neg_coord = any(
+                            _rect(active_gf_cams[i])[0] < 0 or _rect(active_gf_cams[i])[1] < 0
+                            for i in base_idxs
+                        )
+                        use_xstack = len(base_idxs) >= 2 and not base_overlap and not has_neg_coord
 
                         chain_parts = [f'color=black:s={res_w}x{res_h}:r={fps}[base]']
                         last_label = '[base]'

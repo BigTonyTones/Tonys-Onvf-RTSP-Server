@@ -671,8 +671,9 @@ class CameraManager:
         # If receiving legacy single-layout update, wrap it (backward compat, though UI should be updated)
         if 'layouts' in data:
             self.grid_fusion_layouts = data['layouts']
-        
-        if 'looks' in data:
+            if 'looks' in data:
+                self.grid_fusion_looks = data['looks']
+        elif 'looks' in data:
             self.grid_fusion_looks = data['looks']
         else:
              # This might happen if old UI sends data

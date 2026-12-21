@@ -744,9 +744,7 @@ def create_web_app(manager):
             camera.stop()
             manager.save_config()
             if was_running:
-                rtsp_user = manager.global_username if getattr(manager, 'rtsp_auth_enabled', False) else ''
-                rtsp_pass = manager.global_password if getattr(manager, 'rtsp_auth_enabled', False) else ''
-                manager.mediamtx.restart(manager.cameras, manager.rtsp_port, rtsp_user, rtsp_pass, manager.get_grid_fusion())
+                manager.restart_mediamtx()
             return jsonify(camera.to_dict())
         return jsonify({'error': 'Camera not found'}), 404
 
@@ -1456,7 +1454,16 @@ def create_web_app(manager):
                     
                     rtsp_user = manager.global_username if getattr(manager, 'rtsp_auth_enabled', False) else ''
                     rtsp_pass = manager.global_password if getattr(manager, 'rtsp_auth_enabled', False) else ''
-                    manager.mediamtx.start(manager.cameras, manager.rtsp_port, rtsp_user, rtsp_pass, manager.get_grid_fusion())
+                    manager.mediamtx.start(
+                        manager.cameras,
+                        manager.rtsp_port,
+                        rtsp_user,
+                        rtsp_pass,
+                        manager.get_grid_fusion(),
+                        debug_mode=getattr(manager, 'debug_mode', False),
+                        advanced_settings=getattr(manager, 'advanced_settings', None),
+                        web_port=getattr(manager, 'web_port', None),
+                    )
                 
                 import threading
                 threading.Thread(target=do_restart, daemon=True).start()
@@ -1541,19 +1548,21 @@ def create_web_app(manager):
             
         # Optimization: If camera is running, pull from local MediaMTX instead of hitting real camera
         # This is MUCH faster and avoids overloading physical cameras
+        sub_disabled = getattr(camera, 'disable_substream', False)
         if camera.status == "running":
             rtsp_port = getattr(manager, 'rtsp_port', 8554)
+            snap_suffix = "_main" if sub_disabled else "_sub"
             # Include credentials if RTSP auth is enabled
             if getattr(manager, 'rtsp_auth_enabled', False):
                 user = quote(getattr(manager, 'global_username', 'admin'))
                 pw = quote(getattr(manager, 'global_password', 'admin'))
-                stream_url = f"rtsp://{user}:{pw}@localhost:{rtsp_port}/{camera.path_name}_sub"
+                stream_url = f"rtsp://{user}:{pw}@localhost:{rtsp_port}/{camera.path_name}{snap_suffix}"
             else:
-                stream_url = f"rtsp://localhost:{rtsp_port}/{camera.path_name}_sub"
+                stream_url = f"rtsp://localhost:{rtsp_port}/{camera.path_name}{snap_suffix}"
             print(f"  Capture: Using local stream for {camera.name}")
         else:
-            # Fallback to direct camera URL (use sub stream for speed)
-            stream_url = camera.sub_stream_url
+            # Fallback to direct camera URL (use sub stream for speed unless disabled)
+            stream_url = camera.main_stream_url if sub_disabled else camera.sub_stream_url
             print(f"  Capture: Using direct stream for {camera.name}")
         
         ffmpeg_mgr = FFmpegManager()
