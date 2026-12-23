@@ -2,7 +2,7 @@ name: Build Container Image on Release
 
 on:
   release:
-    types: [created, published]
+    types: [published]
 
 jobs:
   build:
