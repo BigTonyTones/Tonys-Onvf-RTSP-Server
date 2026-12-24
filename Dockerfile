@@ -1,8 +1,8 @@
 # Python version shared by both stages. The venv built in the builder stage
 # links against the base image's interpreter, so both stages MUST use the same tag.
-# 3.15: scikit-image 0.26 and pyclipper are compiled from source in the builder.
-# 3.13: everything installs from prebuilt wheels (faster build).
-ARG PYTHON_VERSION=3.15
+# 3.14: scikit-image and pyclipper install from prebuilt wheels.
+# 3.15: both have no wheels yet and are compiled from source (adds several minutes).
+ARG PYTHON_VERSION=3.14
 
 # ---------------------------------------------------------------------------
 # Stage 1: builder - compiler toolchain, Python venv, MediaMTX binary.
@@ -10,7 +10,7 @@ ARG PYTHON_VERSION=3.15
 # ---------------------------------------------------------------------------
 FROM python:${PYTHON_VERSION}-slim AS builder
 
-# gcc/g++ for packages without wheels for this Python version (scikit-image needs C, pyclipper needs C++)
+# gcc/g++ as a fallback for packages without wheels for the selected Python version or architecture
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     curl \
